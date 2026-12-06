@@ -16,6 +16,9 @@ class Config:
     eos: int = -1
     kvcache_block_size: int = 256
     num_kvcache_blocks: int = -1
+    device_id : int = 0
+    dist_port : int = 2333
+    enable_prefix_caching : bool =True
 
     def __post_init__(self):
         assert os.path.isdir(self.model)
