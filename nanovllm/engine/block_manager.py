@@ -25,12 +25,13 @@ class Block:
 
 class BlockManager:
 
-    def __init__(self, num_blocks: int, block_size: int):
+    def __init__(self, num_blocks: int, block_size: int,enable_prefix_caching:bool =True):
         self.block_size = block_size
         self.blocks: list[Block] = [Block(i) for i in range(num_blocks)]
         self.hash_to_block_id: dict[int, int] = dict()
         self.free_block_ids: deque[int] = deque(range(num_blocks))
         self.used_block_ids: set[int] = set()
+        self.enable_prefix_caching: bool = enable_prefix_caching
 
     @classmethod
     def compute_hash(cls, token_ids: list[int], prefix: int = -1):
@@ -56,18 +57,19 @@ class BlockManager:
         self.free_block_ids.append(block_id)
 
     def can_allocate(self, seq: Sequence) -> int:
-        h = -1
         num_cached_blocks = 0
         num_new_blocks = seq.num_blocks
-        for i in range(seq.num_blocks - 1):
-            token_ids = seq.block(i)
-            h = self.compute_hash(token_ids, h)
-            block_id = self.hash_to_block_id.get(h, -1)
-            if block_id == -1 or self.blocks[block_id].token_ids != token_ids:
-                break
-            num_cached_blocks += 1
-            if block_id in self.used_block_ids:
-                num_new_blocks -= 1
+        if self.enable_prefix_caching:
+            h = -1
+            for i in range(seq.num_blocks - 1):
+                token_ids = seq.block(i) #连续的逻辑块i 
+                h = self.compute_hash(token_ids, h)
+                block_id = self.hash_to_block_id.get(h, -1) #物理块号
+                if block_id == -1 or self.blocks[block_id].token_ids != token_ids:
+                    break
+                num_cached_blocks += 1
+                if block_id in self.used_block_ids:
+                    num_new_blocks -= 1
         if len(self.free_block_ids) < num_new_blocks:
             return -1
         return num_cached_blocks
@@ -108,6 +110,8 @@ class BlockManager:
             seq.block_table.append(self._allocate_block())
 
     def hash_blocks(self, seq: Sequence):
+        if not self.enable_prefix_caching:
+            return
         start = seq.num_cached_tokens // self.block_size
         end = (seq.num_cached_tokens + seq.num_scheduled_tokens) // self.block_size
         if start == end: return
