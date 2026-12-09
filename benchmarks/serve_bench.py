@@ -9,8 +9,9 @@ import numpy as np
 
 DEFAULT_MODEL_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "..",
     "models",
-    "Qwen3-8B",
+    "Qwen3-4B",
 )
 
 @dataclass
@@ -48,7 +49,7 @@ def main():
         else:
             prompt_len=rng.randint(1536,2560)
         assert prompt_len+args.output_len <= args.max_model_len
-        token_ids=[rng.choices(range(100,10001),k=prompt_len)]
+        token_ids=rng.choices(range(100,10001),k=prompt_len)
         req=Request(t,token_ids,SamplingParams(temperature=args.temperature, max_tokens=args.output_len, ignore_eos=True))
         requests.append(req)
         t+=rng.expovariate(args.qps)
@@ -89,7 +90,7 @@ def main():
         for (Seq_id,token_id,is_finished) in emitted:
             token_times[Seq_id].append(now)
     assert len(token_times) == args.num_requests
-    for token_time_list in token_times:
+    for token_time_list in token_times.values():
         assert len(token_time_list) == args.output_len
 
     #arrival_abs={}    #记录 seq_id -> t0 + req.arrival_time（理论绝对到达时刻）
@@ -101,13 +102,13 @@ def main():
         seq_time = token_times[seq_id]
         ttfts.append((seq_time[0]-arrival_abs[seq_id])*1000)
         tpots.append((seq_time[-1]-seq_time[0])/max(1,len(seq_time)-1)*1000)
-        all_itls.exend([(seq_time[i]-seq_time[i-1])*1000 for i in range(1,len(seq_time))])
+        all_itls.extend([(seq_time[i]-seq_time[i-1])*1000 for i in range(1,len(seq_time))])
     total_time=max(ts[-1] for ts in token_times.values()) - t0
 
     slo_met,tpot_only_fail,ttft_only_fail,both_fail=0,0,0,0
 
     for (ttft,tpot) in zip(ttfts,tpots):
-        if ttft <= args.ttft_slo_ms and tpot <= args.tpot_slo.ms:
+        if ttft <= args.ttft_slo_ms and tpot <= args.tpot_slo_ms:
             slo_met += 1
         elif ttft <= args.ttft_slo_ms:
             tpot_only_fail+= 1
@@ -139,3 +140,6 @@ def main():
     print(f"Throughput:     {req_throughput:.2f} req/s | {tok_throughput:.1f} tok/s")
     print(f"Goodput:        {goodput:.2f} req/s")
     print("=" * 60)
+
+if __name__ == "__main__":
+    main()
