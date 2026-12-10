@@ -35,6 +35,8 @@ def parse_args():
     parser.add_argument('--device-id',type=int,default=0)
     parser.add_argument('--dist-port',type=int,default=2333)
     parser.add_argument('--gpu-memory-utilization',type=float,default=0.9)
+    parser.add_argument('--enable-chunked-prefill',action='store_true')
+    parser.add_argument('--max-num-batched-tokens',type=int,default=16384)
     return parser.parse_args()
 
 def main():
@@ -59,7 +61,9 @@ def main():
             gpu_memory_utilization=args.gpu_memory_utilization,
             device_id=args.device_id,
             dist_port=args.dist_port,
-            enable_prefix_caching=args.enable_prefix_caching)
+            enable_prefix_caching=args.enable_prefix_caching,
+            enable_chunked_prefill=args.enable_chunked_prefill,
+            max_num_batched_tokens=args.max_num_batched_tokens)
 
     llm.generate(prompts=[rng.choices(range(100,10001),k=32)],
                  sampling_params=SamplingParams(temperature=args.temperature, max_tokens=8, ignore_eos=True),

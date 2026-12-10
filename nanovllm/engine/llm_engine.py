@@ -48,7 +48,7 @@ class LLMEngine:
         return seq.seq_id
 
     def step(self):
-        seqs, is_prefill = self.scheduler.schedule()
+        is_chunked_prefill,seqs, is_prefill = self.scheduler.schedule()
         num_tokens = sum(seq.num_scheduled_tokens for seq in seqs) if is_prefill else -len(seqs)
         token_ids = self.model_runner.call("run", seqs, is_prefill)
         self.scheduler.postprocess(seqs, token_ids, is_prefill)
@@ -56,7 +56,7 @@ class LLMEngine:
         return outputs, num_tokens
     
     def step_stream(self):
-        seqs, is_prefill = self.scheduler.schedule()
+        is_chunked_prefill,seqs, is_prefill = self.scheduler.schedule()
         num_tokens = sum(seq.num_scheduled_tokens for seq in seqs) if is_prefill else -len(seqs)
         token_ids = self.model_runner.call("run", seqs, is_prefill)
         emitted=self.scheduler.postprocess(seqs,token_ids,is_prefill)

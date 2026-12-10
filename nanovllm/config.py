@@ -18,7 +18,8 @@ class Config:
     num_kvcache_blocks: int = -1
     device_id : int = 0
     dist_port : int = 2333
-    enable_prefix_caching : bool =True
+    enable_prefix_caching : bool = True
+    enable_chunked_prefill : bool = False
 
     def __post_init__(self):
         assert os.path.isdir(self.model)
