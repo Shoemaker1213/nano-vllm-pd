@@ -5,7 +5,7 @@ import torch
 import math
 from multiprocessing.shared_memory import SharedMemory
 import multiprocessing as mp
-from pack_kernels import pack_kv_blocks,unpack_kv_blocks
+from nanovllm.transfer.pack_kernels import pack_kv_blocks, unpack_kv_blocks
 from queue import Empty
 
 
