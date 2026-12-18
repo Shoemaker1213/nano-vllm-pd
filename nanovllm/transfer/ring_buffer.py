@@ -67,59 +67,78 @@ class KVTransferBuffer(): #存数据的块 多进程共享的
             self.shm.unlink()
         self._close = True
 
-class KVTransferSender():
-    def __init__(self,
-                 buffer :KVTransferBuffer,
-                 free_slot_queue :mp.Queue,
-                 ready_queue : mp.Queue,
-                 device ):
+class KVTransferSender:
+    def __init__(
+        self,
+        buffer: KVTransferBuffer,
+        free_slot_queue: mp.Queue,
+        ready_queue: mp.Queue,
+        device=None,
+    ):
         if device is None:
-            device = torch.device('cuda',torch.cuda.current_device())
-        if isinstance(device,int):
-            device = torch.device('cuda',device)
+            device = torch.device("cuda", torch.cuda.current_device())
+        if isinstance(device, int):
+            device = torch.device("cuda", device)
         self.device = device
         self.buffer = buffer
         self.free_slot_queue = free_slot_queue
         self.ready_queue = ready_queue
-        self.transfer_stream = torch.cuda.Stream(device=device)
-        self.staging_gpu = torch.empty(size=(buffer.max_blocks_per_slot,*buffer.kv_block_shape),device=device,dtype=buffer.dtype)
+        self.transfer_stream = torch.cuda.Stream(device=self.device)
+        self.staging_gpu = torch.empty(
+            size=(buffer.max_blocks_per_slot, *buffer.kv_block_shape),
+            dtype=buffer.dtype,
+            device=self.device,
+        )
         self.in_flight = deque()
+        self._completed = []
 
-    def submit_async(self,kv_cahce:torch.Tensor,src_block_ids:list[int],meta:TransferMeta):
-        slot_id = self.free_slot_queue.get() #从传输的buffer找到第一个空闲的slot号
-        src_blocks_tensor = torch.tensor(src_block_ids,dtype=torch.int32, device=self.device)
-        meta.slot_id = slot_id  #把空闲的slot号传给meta
-        meta.num_blocks = len(src_block_ids) #把需要的blocks传给meta
+    def _advance(self):
+        """推进已完成 D2H 的在途任务：通知 Decode 消费，同时暂存待回收块防泄漏。"""
+        while self.in_flight and self.in_flight[0][-1].query():
+            meta, src_block_ids, _, _ = self.in_flight.popleft()
+            self.ready_queue.put(meta)
+            self._completed.append((meta.req_id, src_block_ids))
+
+    def submit_async(self, kv_cache: torch.Tensor, src_block_ids: list[int], meta: TransferMeta):
+        # 边推进已完成任务唤醒 Decode，边等空闲槽位，彻底消除生产者-消费者死锁
+        while True:
+            self._advance()
+            try:
+                slot_id = self.free_slot_queue.get(timeout=0.001)
+                break
+            except Empty:
+                continue
+
+        src_blocks_list = list(src_block_ids)
+        src_blocks_tensor = torch.tensor(src_blocks_list, dtype=torch.int32, device=self.device)
+        meta.slot_id = slot_id
+        meta.num_blocks = len(src_blocks_list)
         compute_stream = torch.cuda.current_stream(device=self.device)
         with torch.cuda.stream(self.transfer_stream):
-            self.transfer_stream.wait_stream(compute_stream) #等待compute流完成
+            self.transfer_stream.wait_stream(compute_stream)
             if meta.num_blocks > 0:
-                packed = pack_kv_blocks(kv_cahce,src_blocks_tensor,out=self.staging_gpu) #将零散的的物理块整合到一起
-                self.buffer.slot(slot_id,meta.num_blocks).copy_(packed,non_blocking=True)#复制
+                src_blocks_tensor.record_stream(self.transfer_stream)
+                packed = pack_kv_blocks(kv_cache, src_blocks_tensor, out=self.staging_gpu)
+                self.buffer.slot(slot_id, meta.num_blocks).copy_(packed, non_blocking=True)
             done_event = torch.cuda.Event()
-            done_event.record(self.transfer_stream) #做完再把done_event 从False转到True
-        self.in_flight.append((meta, list(src_block_ids),src_blocks_tensor, done_event))
+            done_event.record(self.transfer_stream)
+        self.in_flight.append((meta, src_blocks_list, src_blocks_tensor, done_event))
 
     def poll_completed(self):
-        completed = []
-        while self.in_flight and self.in_flight[0][-1].query():
-            now_flight = self.in_flight[0]
-            self.in_flight.popleft()
-            meta = now_flight[0]
-            src_block_ids = now_flight[1]
-            self.ready_queue.put(meta)
-            completed.append((meta.req_id, src_block_ids))
+        self._advance()
+        completed = self._completed
+        self._completed = []
         return completed
 
     def flush(self):
-        completed = []
         while self.in_flight:
             meta, src_block_ids, _, done_event = self.in_flight.popleft()
             done_event.synchronize()
             self.ready_queue.put(meta)
-            completed.append((meta.req_id, src_block_ids))
+            self._completed.append((meta.req_id, src_block_ids))
+        completed = self._completed
+        self._completed = []
         return completed
-
 class KVTransferReceiver():
     def __init__(self,
                  buffer :KVTransferBuffer,
