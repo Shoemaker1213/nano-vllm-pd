@@ -90,9 +90,9 @@ def prefill_worker(
             prefill_done_ts=time.perf_counter(),
         ),
     )
-    sender.flush()
+    sender.flush()      #只管P发完
     # 等 Decode 消化完 warmup 再正式计时
-    while free_slot_q.qsize() < num_slots:
+    while free_slot_q.qsize() < num_slots: #等D收完
         time.sleep(0.001)
     torch.cuda.synchronize(device)
 
