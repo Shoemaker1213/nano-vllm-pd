@@ -122,3 +122,13 @@ class BlockManager:
             h = self.compute_hash(token_ids, h)
             block.update(h, token_ids)
             self.hash_to_block_id[h] = block.block_id
+    @property
+    def num_free_blocks(self):
+        return len(self.free_block_ids)
+
+    def allocate_empty_blocks(self,num_blocks:int):
+        assert self.num_free_blocks >= num_blocks
+        block_list = []
+        for i in range(num_blocks):
+            block_list.append(self._allocate_block())
+        return block_list
