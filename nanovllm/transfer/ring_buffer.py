@@ -1,3 +1,4 @@
+from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 import os
@@ -7,7 +8,6 @@ from multiprocessing.shared_memory import SharedMemory
 import multiprocessing as mp
 from nanovllm.transfer.pack_kernels import pack_kv_blocks, unpack_kv_blocks
 from queue import Empty
-
 
 @dataclass
 class TransferMeta():
@@ -20,6 +20,12 @@ class TransferMeta():
     max_tokens: int
     ignore_eos: bool
     prefill_done_ts: float = 0.0
+    src_p_id: int = 0
+    dst_d_id: int = 0
+    arrival_time: float = 0.0
+    p_start_time: float = 0.0
+    d_recv_time: float = 0.0
+    d_start_ts: float = 0.0
 
 class KVTransferBuffer(): #存数据的块 多进程共享的
     def __init__(self,
@@ -72,8 +78,9 @@ class KVTransferSender:
         self,
         buffer: KVTransferBuffer,
         free_slot_queue: mp.Queue,
-        ready_queue: mp.Queue,
+        ready_queues: mp.Queue |list[mp.Queue],
         device=None,
+        p_id : int = 0
     ):
         if device is None:
             device = torch.device("cuda", torch.cuda.current_device())
@@ -82,13 +89,17 @@ class KVTransferSender:
         self.device = device
         self.buffer = buffer
         self.free_slot_queue = free_slot_queue
-        self.ready_queue = ready_queue
+        if isinstance(ready_queues, (list, tuple)):
+            self.ready_queues = list(ready_queues)
+        else:
+            self.ready_queues = [ready_queues]
         self.transfer_stream = torch.cuda.Stream(device=self.device)
         self.staging_gpu = torch.empty(
             size=(buffer.max_blocks_per_slot, *buffer.kv_block_shape),
             dtype=buffer.dtype,
             device=self.device,
         )
+        self.p_id = p_id
         self.in_flight = deque()
         self._completed = []
 
@@ -96,7 +107,7 @@ class KVTransferSender:
         """推进已完成 D2H 的在途任务：通知 Decode 消费，同时暂存待回收块防泄漏。"""
         while self.in_flight and self.in_flight[0][-1].query():
             meta, src_block_ids, _, _ = self.in_flight.popleft()
-            self.ready_queue.put(meta)
+            self.ready_queues[meta.dst_d_id].put(meta)
             self._completed.append((meta.req_id, src_block_ids))
 
     def submit_async(self, kv_cache: torch.Tensor, src_block_ids: list[int], meta: TransferMeta):
@@ -113,6 +124,7 @@ class KVTransferSender:
         src_blocks_tensor = torch.tensor(src_blocks_list, dtype=torch.int32, device=self.device)
         meta.slot_id = slot_id
         meta.num_blocks = len(src_blocks_list)
+        meta.src_p_id = self.p_id
         compute_stream = torch.cuda.current_stream(device=self.device)
         with torch.cuda.stream(self.transfer_stream):
             self.transfer_stream.wait_stream(compute_stream)
@@ -134,15 +146,16 @@ class KVTransferSender:
         while self.in_flight:
             meta, src_block_ids, _, done_event = self.in_flight.popleft()
             done_event.synchronize()
-            self.ready_queue.put(meta)
+            self.ready_queue[meta.dst_d_id].put(meta)
             self._completed.append((meta.req_id, src_block_ids))
         completed = self._completed
         self._completed = []
         return completed
+    
 class KVTransferReceiver():
     def __init__(self,
-                 buffer :KVTransferBuffer,
-                 free_slot_queue :mp.Queue,
+                 buffer :KVTransferBuffer | list[KVTransferBuffer],
+                 free_slot_queue :mp.Queue | list[mp.Queue],
                  ready_queue : mp.Queue,
                  device):
         if device is None:
@@ -150,11 +163,17 @@ class KVTransferReceiver():
         if isinstance(device,int):
             device = torch.device('cuda',device)
         self.device = device
-        self.buffer = buffer
-        self.free_slot_queue = free_slot_queue
+        if not isinstance(buffer,list):
+            self.buffer = [buffer]
+        else:
+            self.buffer = buffer
+        if not isinstance(free_slot_queue,list):
+            self.free_slot_queue = [free_slot_queue]
+        else:
+            self.free_slot_queue = free_slot_queue
         self.ready_queue = ready_queue
         self.transfer_stream = torch.cuda.Stream(device=device)
-        self.staging_gpu = torch.empty(size=(buffer.max_blocks_per_slot,*buffer.kv_block_shape),dtype=buffer.dtype,device=device)
+        self.staging_gpu = torch.empty(size=(buffer[0].max_blocks_per_slot,*buffer[0].kv_block_shape),dtype=buffer[0].dtype,device=device)
         self.in_flight = deque()
 
     def try_get_meta(self,block=False,timeout=0.0):
@@ -166,7 +185,7 @@ class KVTransferReceiver():
         with torch.cuda.stream(self.transfer_stream):
             if meta.num_blocks > 0:
                 packed = self.staging_gpu[:meta.num_blocks]
-                packed.copy_(self.buffer.slot(meta.slot_id, meta.num_blocks), non_blocking=True)
+                packed.copy_(self.buffer[meta.src_p_id].slot(meta.slot_id, meta.num_blocks), non_blocking=True)
                 dst_block_ids_tesnor.record_stream(self.transfer_stream)
                 assert len(dst_block_ids) == meta.num_blocks
                 unpack_kv_blocks(packed,kv_cache,dst_block_ids_tesnor)
@@ -179,7 +198,7 @@ class KVTransferReceiver():
         while self.in_flight and self.in_flight[0][-1].query():
             meta, dst_block_ids, dst_block_ids_tesnor, done_event = self.in_flight[0]
             self.in_flight.popleft()
-            self.free_slot_queue.put(meta.slot_id)
+            self.free_slot_queue[meta.src_p_id].put(meta.slot_id)
             completed.append((meta, dst_block_ids))
         return completed
     
@@ -188,6 +207,6 @@ class KVTransferReceiver():
         while self.in_flight:
             meta, dst_block_ids, _, done_event = self.in_flight.popleft()
             done_event.synchronize()
-            self.free_slot_queue.put(meta.slot_id)
+            self.free_slot_queue[meta.src_p_id].put(meta.slot_id)
             completed.append((meta, dst_block_ids))
         return completed
