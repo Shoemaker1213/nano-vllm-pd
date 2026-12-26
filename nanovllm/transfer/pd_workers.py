@@ -148,7 +148,7 @@ def decode_worker(model_path:str,
     buffers = [KVTransferBuffer(name,num_slots,max_blocks_per_req,kv_block_shape,dtype,create=False,pin_memory=pin_memory)    for name in shm_name]
     receiver = KVTransferReceiver(buffers,free_slot_queue,ready_queue,device=llm.model_runner.kv_cache.device)
     if status_queue is not None:
-        status_queue.put(("D_INIT", d_id, llm.config.num_kvcache_blocks, llm.scheduler.block_manager.num_free_blocks))
+        status_queue.put(("D_INIT", d_id, llm.model_runner.config.num_kvcache_blocks, llm.scheduler.block_manager.num_free_blocks))
     if ready_evt is not None:
         ready_evt.set()
     pending_metas =deque()

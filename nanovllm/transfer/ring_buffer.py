@@ -146,7 +146,7 @@ class KVTransferSender:
         while self.in_flight:
             meta, src_block_ids, _, done_event = self.in_flight.popleft()
             done_event.synchronize()
-            self.ready_queue[meta.dst_d_id].put(meta)
+            self.ready_queues[meta.dst_d_id].put(meta)
             self._completed.append((meta.req_id, src_block_ids))
         completed = self._completed
         self._completed = []
@@ -173,7 +173,7 @@ class KVTransferReceiver():
             self.free_slot_queue = free_slot_queue
         self.ready_queue = ready_queue
         self.transfer_stream = torch.cuda.Stream(device=device)
-        self.staging_gpu = torch.empty(size=(buffer[0].max_blocks_per_slot,*buffer[0].kv_block_shape),dtype=buffer[0].dtype,device=device)
+        self.staging_gpu = torch.empty(size=(self.buffer[0].max_blocks_per_slot,*self.buffer[0].kv_block_shape),dtype=self.buffer[0].dtype,device=device)
         self.in_flight = deque()
 
     def try_get_meta(self,block=False,timeout=0.0):

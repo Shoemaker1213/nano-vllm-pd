@@ -180,9 +180,10 @@ def main():
             if conductor.all_decodes_ready():
                 break
 
-        num_warm_requests = max(M,N)
+        num_warm_requests = max(M, N) * 3
         for k in range(num_warm_requests):
-            req_queues[k%N].put((-1 - k, [100] * 32, SamplingParams(temperature=0.0, max_tokens=4, ignore_eos=True), k % M, 0.0))
+            dst_d = (k + k // N) % M
+            req_queues[k % N].put((-1 - k, [100] * 32, SamplingParams(temperature=0.0, max_tokens=12, ignore_eos=True), dst_d, 0.0))
         num_finished = 0
         while True:
             try:
