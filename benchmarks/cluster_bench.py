@@ -216,7 +216,7 @@ def main():
             else:
                 timeout = 0.5
             if conductor.has_pending():
-                timeout = 0.005
+                timeout = min(timeout, 0.005)
             try:
                 req_id, token_id, now_time, finished = output_queue.get(timeout=timeout)
             except Empty:
@@ -234,6 +234,7 @@ def main():
         total_time = time.perf_counter() - t0
         for proc in all_procs:
             proc.join(30)
+        drain_status()
     finally:
         for proc in all_procs:
             if proc.is_alive():
